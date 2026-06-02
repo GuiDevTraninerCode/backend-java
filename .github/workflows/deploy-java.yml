@@ -1,0 +1,53 @@
+name: Build and Deploy Spring Boot Native to Google VM
+
+on:
+  push:
+    branches:
+      - main # Dispara o build sempre que atualizar a branch main
+
+jobs:
+  build-native:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      # 1. Configura o GraalVM no Linux do GitHub Actions
+      - name: Configurar GraalVM (Java 21)
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          native-image-job-reports: true
+
+      # 2. Executa o Build Nativo (Gera o binário Linux puro)
+      - name: Compilar Executável Nativo com Maven
+        run: ./mvnw -Pnative native:compile
+
+      # 3. Envia o binário gerado na pasta target direto para a VM do Google
+      - name: Enviar executável para a VM do Google via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.GCP_VM_IP }}
+          username: ${{ secrets.GCP_VM_USER }}
+          key: ${{ secrets.GCP_SSH_PRIVATE_KEY }}
+          source: "target/backend-java" # Substitua pelo nome real do executável gerado
+          target: "/home/${{ secrets.GCP_VM_USER }}/apps/java/"
+          strip_components: 1 # Remove a pasta 'target/' na hora de colar na VM
+
+      # 4. Conecta via SSH na VM do Google e avisa o PM2 para reiniciar o app
+      - name: Reiniciar aplicação no PM2 da VM
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.GCP_VM_IP }}
+          username: ${{ secrets.GCP_VM_USER }}
+          key: ${{ secrets.GCP_SSH_PRIVATE_KEY }}
+          script: |
+            cd /home/${{ secrets.GCP_VM_USER }}/apps/java
+            chmod +x backend-java
+            
+            # Verifica se o processo já existe no PM2, se sim dá restart, se não cria um novo
+            pm2 describe backend-java > /dev/null && pm2 restart backend-java || pm2 start ./backend-java --name "backend-java"
+            pm2 save
